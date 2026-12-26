@@ -1,8 +1,7 @@
 # Kotia Cash (KOT) — v2.0.27 (Qt6)
 
 **Kotia Cash** is a hybrid **PoW (scrypt) + PoS** blockchain with an
-integrated Qt wallet and **client-side CoinJoin mixing** for transaction
-privacy.
+integrated Qt wallet and an experimental **client-side CoinJoin** engine.
 
 This 2.0.27 source tree is a Qt6-optimized wallet refresh based on the
 powpos2027 codebase. It retains the existing PoS and PoW Scrypt rules and
@@ -64,12 +63,16 @@ for compatibility before release. Already-built files in `releases/` are not
 rebuilt automatically when the source changes; see the candidate folders for
 their exact scope and test status.
 
-### Privacy: CoinJoin
+### CoinJoin (experimental)
 
-The wallet ships a **client-side** mixing engine (inspired by Dash
-PrivateSend / Wasabi): it splits amounts into **randomly-sized** outputs
-(the "denomination" is a cap, not a fixed amount), breaking the
-"same amount = same owner" heuristic used by chain analysis.
+The wallet ships a **client-side** engine that splits amounts into
+**randomly-sized** outputs (the "denomination" is a cap, not a fixed amount).
+
+**It does not make coins anonymous.** All inputs and outputs of these
+transactions belong to the same wallet; there are no other participants.
+Anyone who looks at the block chain can see that the addresses used belong
+together. A CoinJoin that hides the owner needs several participants and equal
+amounts.
 
 - Denominations: 0.001 · 0.01 · 0.1 · 1 · 10 KOT
 - Configurable remix rounds (default 4) — each round inherits the rounds

@@ -68,10 +68,8 @@ void CoinJoinPage::setWalletModel(WalletModel *walletModel)
         connect(walletModel, SIGNAL(balanceChanged(CAmount,CAmount,CAmount,CAmount,CAmount,CAmount,CAmount,CAmount)),
                 this, SLOT(setBalance(CAmount,CAmount,CAmount,CAmount,CAmount,CAmount,CAmount,CAmount)));
 
-        // Initialize staking checkbox
-        ui->enableStakingCheckbox->setEnabled(walletModel->isStakingAllowed());
-        ui->enableStakingCheckbox->setChecked(walletModel->isStakingAllowed() && walletModel->isStakingEnabled());
-        connect(walletModel, SIGNAL(stakingStatusChanged(bool)), this, SLOT(onStakingStatusChanged(bool)));
+        // Staking is switched on and off on the overview page
+        connect(walletModel, SIGNAL(stakingStatusChanged(bool)), this, SLOT(updateStakingInfo()));
 
         // Auto-select best denomination based on available coins
         CAmount suggested = walletModel->wallet->SuggestCoinJoinDenomination(false);
@@ -229,7 +227,8 @@ void CoinJoinPage::on_startMixButton_clicked()
         tr("Create random CoinJoin transactions up to %1 each, split into varied outputs, for %2 rounds?\n\n"
            "Mixable amount: %3\n"
            "Fee per round: %4\n"
-           "Rounds requested: %5 transactions")
+           "Rounds requested: %5 transactions\n\n"
+           "This does not make your coins anonymous: the transactions link the addresses of your wallet.")
             .arg(BitcoinUnits::formatWithUnit(unit, denomination))
             .arg(rounds)
             .arg(BitcoinUnits::formatWithUnit(unit, mixAmount))
@@ -291,26 +290,6 @@ void CoinJoinPage::on_enableCoinJoinCheckbox_toggled(bool checked)
     settings.setValue("fCoinJoinEnabled", checked);
 
     ui->coinjoinStatusLabel->setText(checked ? tr("CoinJoin enabled") : tr("CoinJoin disabled"));
-}
-
-void CoinJoinPage::on_enableStakingCheckbox_toggled(bool checked)
-{
-    if (!walletModel)
-        return;
-
-    walletModel->setStakingEnabled(checked);
-    updateStakingInfo();
-
-    QSettings settings;
-    settings.setValue("fStakingEnabled", checked);
-}
-
-void CoinJoinPage::onStakingStatusChanged(bool enabled)
-{
-    bool oldState = ui->enableStakingCheckbox->blockSignals(true);
-    ui->enableStakingCheckbox->setChecked(enabled);
-    ui->enableStakingCheckbox->blockSignals(oldState);
-    updateStakingInfo();
 }
 
 void CoinJoinPage::on_roundsSpinBox_valueChanged(int value)

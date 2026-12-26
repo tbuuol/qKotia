@@ -2924,6 +2924,8 @@ UniValue coinjoinmix(const UniValue& params, bool fHelp)
         throw std::runtime_error(
             "coinjoinmix \"denomination\" ( rounds amount )\n"
             "\nStart CoinJoin mixing for a specific denomination.\n"
+            "All inputs and outputs belong to this wallet. The transactions do not make the coins\n"
+            "anonymous; they show that the addresses used belong together.\n"
             "\nArguments:\n"
             "1. \"denomination\"  (numeric, required) The denomination to mix (in KOT)\n"
             "2. rounds            (numeric, optional) Number of mixing rounds (default: 4)\n"

@@ -312,7 +312,7 @@ void BitcoinGUI::createActions()
     tabGroup->addAction(historyAction);
 
     coinJoinAction = new QAction(platformStyle->SingleColorIcon(":/icons/coinjoin"), tr("&CoinJoin"), this);
-    coinJoinAction->setStatusTip(tr("Mix coins with CoinJoin for privacy"));
+    coinJoinAction->setStatusTip(tr("Split your own coins with CoinJoin transactions (experimental, not anonymous)"));
     coinJoinAction->setToolTip(coinJoinAction->statusTip());
     coinJoinAction->setCheckable(true);
     coinJoinAction->setShortcut(QKeySequence(Qt::ALT + Qt::Key_5));

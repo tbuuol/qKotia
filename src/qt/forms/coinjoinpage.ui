@@ -23,7 +23,17 @@
     <widget class="QLabel" name="titleLabel">
      <property name="walletHeading" stdset="0"><bool>true</bool></property>
      <property name="text">
-      <string>CoinJoin - Anonymous Transactions</string>
+      <string>CoinJoin (experimental)</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="noticeLabel">
+     <property name="text">
+      <string>These transactions do not make your coins anonymous. All inputs and outputs belong to your own wallet, no other participants take part. Anyone who looks at the block chain can see that the addresses used belong together.</string>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
      </property>
     </widget>
    </item>
@@ -93,30 +103,20 @@
      </property>
      <layout class="QFormLayout" name="formLayout_3">
       <item row="0" column="0">
-       <widget class="QCheckBox" name="enableStakingCheckbox">
-        <property name="text">
-         <string>Enable Staking</string>
-        </property>
-        <property name="checked">
-         <bool>true</bool>
-        </property>
-       </widget>
-      </item>
-      <item row="1" column="0">
        <widget class="QLabel" name="stakingStatusLabel">
         <property name="text">
          <string>Staking: Checking...</string>
         </property>
        </widget>
       </item>
-      <item row="2" column="0">
+      <item row="1" column="0">
        <widget class="QLabel" name="stakingWeightLabel">
         <property name="text">
          <string>Your Weight: 0 | Network Weight: 0</string>
         </property>
        </widget>
       </item>
-      <item row="3" column="0">
+      <item row="2" column="0">
        <widget class="QLabel" name="stakingExpectedLabel">
         <property name="text">
          <string>Expected Time: --</string>
