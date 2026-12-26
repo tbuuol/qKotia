@@ -176,7 +176,9 @@ void ReceiveCoinsDialog::updatePQReceiving(bool enabled)
     ui->generatePQButton->setEnabled(enabled);
     if (enabled) {
         ui->pqStatusTitle->setText(tr("Quantum Q active"));
-        ui->pqStatus->setText(tr("Generate a post-quantum address protected by ML-DSA-44. Back up the full wallet after creating it."));
+        ui->pqStatus->setText(model && model->hasMnemonic()
+            ? tr("Generate a post-quantum address protected by ML-DSA-44. Your words restore it.")
+            : tr("Generate a post-quantum address protected by ML-DSA-44. Back up the full wallet after creating it."));
         ui->generatePQButton->setToolTip(tr("Create a new Q receiving address protected by ML-DSA-44 and show its QR code."));
     } else if (MLDSA44Available()) {
         ui->pqStatusTitle->setText(tr("Quantum Q inactive"));

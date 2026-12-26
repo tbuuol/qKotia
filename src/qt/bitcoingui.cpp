@@ -59,6 +59,7 @@ using namespace boost::placeholders;
 #include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QMimeData>
 #include <QProgressDialog>
 #include <QSettings>
@@ -765,6 +766,20 @@ void BitcoinGUI::gotoSendCoinsPage(QString addr)
 void BitcoinGUI::gotoSendCoinsPageFromOverview()
 {
     gotoSendCoinsPage(QString());
+}
+
+void BitcoinGUI::offerWalletEncryption()
+{
+    QMessageBox box(QMessageBox::Question, tr("Protect your wallet"),
+                    tr("Do you want to protect the wallet on this computer with a passphrase?") + "<br><br>" +
+                    tr("You will need the passphrase to send coins. Your words stay valid, and whoever has them does not need the passphrase."),
+                    QMessageBox::NoButton, this);
+    QPushButton* yesButton = box.addButton(tr("Set passphrase"), QMessageBox::AcceptRole);
+    box.addButton(tr("Not now"), QMessageBox::RejectRole);
+    box.setDefaultButton(yesButton);
+    box.exec();
+    if (box.clickedButton() == yesButton && walletFrame)
+        walletFrame->encryptWallet(true);
 }
 
 void BitcoinGUI::gotoCoinJoinPage()

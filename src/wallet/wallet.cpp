@@ -28,8 +28,10 @@
 #include "util.h"
 #include "ui_interface.h"
 #include "utilmoneystr.h"
+#include "wallet/mnemonic.h"
 
 #include <assert.h>
+#include <fstream>
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/filesystem.hpp>
@@ -171,6 +173,21 @@ bool CWallet::GenerateNewPQKey(CPQKeyID& keyID)
     if (VersionBitsTipState(Params().GetConsensus(), Consensus::DEPLOYMENT_PQ) != THRESHOLD_ACTIVE ||
         !MLDSA44Available())
         return false;
+
+    if (HaveMnemonic()) {
+        if (!IsLocked())
+            TopUpKeyPool();
+        const uint32_t nIndex = mnemonicChain.nPQNext;
+        if (nIndex >= vMnemonicPQKeys.size() || !HavePQKey(vMnemonicPQKeys[nIndex]))
+            return false;
+        CMnemonicChain chain = mnemonicChain;
+        chain.nPQNext++;
+        if (fFileBacked && !CWalletDB(strWalletFile).WriteMnemonicChain(chain))
+            return false;
+        mnemonicChain = chain;
+        keyID = vMnemonicPQKeys[nIndex];
+        return true;
+    }
 
     CPQKey key;
     if (!key.MakeNewKey())
@@ -351,8 +368,12 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
                 return false;
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, vMasterKey))
                 continue; // try another master key
-            if (CCryptoKeyStore::Unlock(vMasterKey))
+            if (CCryptoKeyStore::Unlock(vMasterKey)) {
+                // Payments may have used up prepared keys while the wallet was locked.
+                if (HaveMnemonic() && !pwalletdbEncryption)
+                    TopUpKeyPool();
                 return true;
+            }
         }
     }
     return false;
@@ -996,15 +1017,19 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         Lock();
         Unlock(strWalletPassphrase);
 
+        // The words stay valid, and with them all keys. Otherwise,
         // if we are using HD, replace the HD master key (seed) with a new one
-        if (IsHDEnabled()) {
+        if (IsHDEnabled() && !HaveMnemonic()) {
             CKey key;
             CPubKey masterPubKey = GenerateNewHDMasterKey();
             if (!SetHDMasterKey(masterPubKey))
                 return false;
         }
 
-        NewKeyPool();
+        if (HaveMnemonic())
+            TopUpKeyPool();
+        else
+            NewKeyPool();
         Lock();
 
         // Need to completely rewrite the wallet file; if we don't, bdb might keep
@@ -1273,6 +1298,9 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransaction& tx, const CBlock* pbl
         if (fExisted && !fUpdate) return false;
         if (fExisted || IsMine(tx) || IsFromMe(tx))
         {
+            if (HaveMnemonic())
+                MarkMnemonicKeysUsed(tx);
+
             CWalletTx wtx(this,tx);
 
             // Get merkle branch if transaction was found in a block
@@ -1618,7 +1646,278 @@ CAmount CWallet::GetChange(const CTransaction& tx) const
 
 bool CWallet::IsHDEnabled()
 {
-    return !hdChain.masterKeyID.IsNull();
+    return HaveMnemonic() || !hdChain.masterKeyID.IsNull();
+}
+
+//! Set by SetNewWalletMnemonic(), used up by InitLoadWallet()
+static CKeyingMaterial newWalletEntropy;
+static bool fNewWalletRestored = false;
+
+void CWallet::SetNewWalletMnemonic(const CKeyingMaterial& entropy, bool fRestored)
+{
+    newWalletEntropy = entropy;
+    fNewWalletRestored = fRestored;
+}
+
+bool CWallet::SetMnemonic(const CKeyingMaterial& entropy, bool fRestored)
+{
+    LOCK(cs_wallet);
+
+    std::set<CKeyID> setKeys;
+    GetKeys(setKeys);
+    CExtKey masterKey;
+    if (!fFileBacked || IsCrypted() || IsHDEnabled() || !setKeys.empty() ||
+        !mnemonic::GetMasterKey(entropy, masterKey))
+        return false;
+
+    CMnemonicChain chain;
+    chain.masterKeyID = masterKey.key.GetPubKey().GetID();
+    chain.nCreateTime = fRestored ? CMnemonicChain::TIME_RESTORED : GetTime();
+
+    CWalletDB walletdb(strWalletFile);
+    if (!walletdb.TxnBegin())
+        return false;
+    // Versions that would not derive the keys from the words must not open the file.
+    SetMinVersion(FEATURE_MNEMONIC, &walletdb);
+    if (!walletdb.WriteMnemonic(chain.masterKeyID, entropy) ||
+        !walletdb.WriteMnemonicChain(chain) || !walletdb.TxnCommit())
+        return false;
+
+    mnemonicChain = chain;
+    nTimeFirstKey = chain.nCreateTime;
+    return AddMnemonic(chain.masterKeyID, entropy);
+}
+
+bool CWallet::AddCryptedMnemonic(const CKeyID& id, const std::vector<unsigned char>& vchCryptedEntropy)
+{
+    if (!CCryptoKeyStore::AddCryptedMnemonic(id, vchCryptedEntropy))
+        return false;
+    if (!fFileBacked)
+        return true;
+    LOCK(cs_wallet);
+    if (pwalletdbEncryption)
+        return pwalletdbEncryption->WriteCryptedMnemonic(id, vchCryptedEntropy);
+    return CWalletDB(strWalletFile).WriteCryptedMnemonic(id, vchCryptedEntropy);
+}
+
+void CWallet::LoadMnemonicPQKey(uint32_t nIndex, const CPQKeyID& id)
+{
+    if (nIndex >= vMnemonicPQKeys.size())
+        vMnemonicPQKeys.resize(nIndex + 1);
+    vMnemonicPQKeys[nIndex] = id;
+}
+
+bool CWallet::FinishLoadMnemonic(unsigned int nWithoutMetadata)
+{
+    if (mnemonicChain.masterKeyID.IsNull())
+        return false;
+    // Q keys have no metadata. Those from the words are as old as the wallet,
+    // so the age of all keys is known if there are no others.
+    if (nWithoutMetadata == vMnemonicPQKeys.size()) {
+        nTimeFirstKey = mnemonicChain.nCreateTime;
+        for (std::map<CKeyID, CKeyMetadata>::const_iterator it = mapKeyMetadata.begin(); it != mapKeyMetadata.end(); ++it)
+            nTimeFirstKey = std::max<int64_t>(1, std::min(nTimeFirstKey, it->second.nCreateTime));
+    }
+    return true;
+}
+
+bool CWallet::HavePQAddress() const
+{
+    LOCK(cs_wallet);
+    std::set<CPQKeyID> setKeys;
+    GetPQKeys(setKeys);
+    return mnemonicChain.nPQNext > 0 || setKeys.size() > vMnemonicPQKeys.size();
+}
+
+bool CWallet::AddKeyPubKeyWithDB(CWalletDB& walletdb, const CKey& secret, const CPubKey& pubkey)
+{
+    AssertLockHeld(cs_wallet);
+    // AddCryptedKey() writes to pwalletdbEncryption if it is set.
+    CWalletDB* const pwalletdbPrevious = pwalletdbEncryption;
+    pwalletdbEncryption = &walletdb;
+    const bool fAdded = CCryptoKeyStore::AddKeyPubKey(secret, pubkey);
+    pwalletdbEncryption = pwalletdbPrevious;
+    if (!fAdded)
+        return false;
+    return IsCrypted() || walletdb.WriteKey(pubkey, secret.GetPrivKey(), mapKeyMetadata[pubkey.GetID()]);
+}
+
+bool CWallet::AddPQKeyWithDB(CWalletDB& walletdb, const CPQKey& key, const std::vector<unsigned char>& pubkey)
+{
+    AssertLockHeld(cs_wallet);
+    // As above, for AddCryptedPQKey()
+    CWalletDB* const pwalletdbPrevious = pwalletdbEncryption;
+    pwalletdbEncryption = &walletdb;
+    const bool fAdded = CCryptoKeyStore::AddPQKey(key, pubkey);
+    pwalletdbEncryption = pwalletdbPrevious;
+    if (!fAdded)
+        return false;
+    return IsCrypted() || walletdb.WritePQKey(pubkey, key.GetSeed());
+}
+
+bool CWallet::TopUpMnemonicKeys(unsigned int kpSize)
+{
+    AssertLockHeld(cs_wallet);
+
+    size_t nTarget = kpSize > 0 ? kpSize : std::max(GetArg("-keypool", DEFAULT_KEYPOOL_SIZE), (int64_t)0);
+    size_t nPQTarget = MNEMONIC_PQ_LOOKAHEAD;
+    if (mnemonicChain.IsRestored()) {
+        nTarget = std::max<size_t>(nTarget, MNEMONIC_RESTORE_LOOKAHEAD);
+        nPQTarget = MNEMONIC_PQ_RESTORE_LOOKAHEAD;
+    }
+    nTarget++; // one more than -keypool, as in wallets without words
+    nPQTarget = MLDSA44Available() ? nPQTarget + mnemonicChain.nPQNext : 0;
+    if (setKeyPool.size() >= nTarget && setKeyPoolInternal.size() >= nTarget && vMnemonicPQKeys.size() >= nPQTarget)
+        return true;
+
+    CKeyingMaterial entropy;
+    CExtKey masterKey, accountKey;
+    const unsigned int nCoinType = Params().BIP44CoinType();
+    if (!GetMnemonicEntropy(entropy) || !mnemonic::GetMasterKey(entropy, masterKey) ||
+        !mnemonic::DeriveAccountKey(masterKey, nCoinType, accountKey))
+        throw std::runtime_error(std::string(__func__) + ": deriving the account key failed");
+
+    const int64_t nTime = mnemonicChain.IsRestored() ? CMnemonicChain::TIME_RESTORED : GetTime();
+    int64_t nPoolIndex = 0;
+    if (!setKeyPool.empty())
+        nPoolIndex = *setKeyPool.rbegin();
+    if (!setKeyPoolInternal.empty())
+        nPoolIndex = std::max(nPoolIndex, *setKeyPoolInternal.rbegin());
+    for (std::map<CKeyID, int64_t>::const_iterator it = mapMnemonicPool.begin(); it != mapMnemonicPool.end(); ++it)
+        nPoolIndex = std::max(nPoolIndex, it->second); // keys that are reserved at the moment
+
+    // One transaction for all keys: a restored wallet starts with more than 2000 of them.
+    CWalletDB walletdb(strWalletFile);
+    if (!walletdb.TxnBegin())
+        throw std::runtime_error(std::string(__func__) + ": starting the database transaction failed");
+    bool fWritten = true;
+
+    for (unsigned int nChain = 0; nChain < 2; nChain++) {
+        std::set<int64_t>& setPool = nChain ? setKeyPoolInternal : setKeyPool;
+        uint32_t& nCounter = nChain ? mnemonicChain.nInternalCounter : mnemonicChain.nExternalCounter;
+        CExtKey chainKey;
+        if (!accountKey.Derive(chainKey, nChain))
+            throw std::runtime_error(std::string(__func__) + ": deriving the chain key failed");
+        while (setPool.size() < nTarget) {
+            CExtKey childKey;
+            if (nCounter >= BIP32_HARDENED_KEY_LIMIT || !chainKey.Derive(childKey, nCounter))
+                throw std::runtime_error(std::string(__func__) + ": deriving a key failed");
+            CKeyMetadata metadata(nTime);
+            metadata.hdKeypath = strprintf("m/44'/%u'/0'/%u/%u", nCoinType, nChain, nCounter);
+            metadata.hdMasterKeyID = mnemonicChain.masterKeyID;
+            nCounter++;
+
+            const CPubKey pubkey = childKey.key.GetPubKey();
+            const CKeyID keyID = pubkey.GetID();
+            if (HaveKey(keyID))
+                continue; // was imported
+            mapKeyMetadata[keyID] = metadata;
+            fWritten &= AddKeyPubKeyWithDB(walletdb, childKey.key, pubkey);
+
+            fWritten &= walletdb.WritePool(++nPoolIndex, CKeyPool(pubkey, nChain == 1));
+            setPool.insert(nPoolIndex);
+            mapMnemonicPool[keyID] = nPoolIndex;
+        }
+    }
+
+    while (vMnemonicPQKeys.size() < nPQTarget) {
+        const uint32_t nIndex = vMnemonicPQKeys.size();
+        CKeyingMaterial seed;
+        CPQKey key;
+        std::vector<unsigned char> pubkey;
+        if (!mnemonic::DeriveBIP85Hex(masterKey, MLDSA44_SEED_SIZE, nIndex, seed) ||
+            !key.SetSeed(seed.data(), seed.size()) || !key.GetPubKey(pubkey))
+            throw std::runtime_error(std::string(__func__) + ": deriving a Q key failed");
+        const CPQKeyID keyID = GetPQKeyID(pubkey);
+        if (!HavePQKey(keyID))
+            fWritten &= AddPQKeyWithDB(walletdb, key, pubkey);
+        fWritten &= walletdb.WriteMnemonicPQKey(nIndex, keyID);
+        vMnemonicPQKeys.push_back(keyID);
+    }
+
+    fWritten &= walletdb.WriteMnemonicChain(mnemonicChain);
+    if (!fWritten || !walletdb.TxnCommit())
+        throw std::runtime_error(std::string(__func__) + ": writing the keys failed");
+    LogPrintf("Keys prepared from the words: %u for receiving, %u for change, %u Q keys\n",
+              setKeyPool.size(), setKeyPoolInternal.size(), vMnemonicPQKeys.size() - mnemonicChain.nPQNext);
+    return true;
+}
+
+static const char* const MNEMONIC_KEYS_LOW_WARNING = "Almost all prepared addresses of this wallet are used. Unlock the wallet once and then restart the program, so that no payment is missed.";
+
+bool CWallet::MnemonicKeysLow() const
+{
+    AssertLockHeld(cs_wallet);
+    return setKeyPool.size() < MNEMONIC_GAP_LIMIT || setKeyPoolInternal.size() < MNEMONIC_GAP_LIMIT ||
+           (MLDSA44Available() && vMnemonicPQKeys.size() < mnemonicChain.nPQNext + MNEMONIC_GAP_LIMIT);
+}
+
+void CWallet::MarkPoolKeysUsed(CWalletDB& walletdb, std::set<int64_t>& setPool, int64_t nIndex)
+{
+    AssertLockHeld(cs_wallet);
+    while (!setPool.empty() && *setPool.begin() <= nIndex) {
+        const int64_t nUsed = *setPool.begin();
+        CKeyPool keypool;
+        if (walletdb.ReadPool(nUsed, keypool))
+            mapMnemonicPool.erase(keypool.vchPubKey.GetID());
+        walletdb.ErasePool(nUsed);
+        setPool.erase(setPool.begin());
+    }
+}
+
+void CWallet::MarkMnemonicKeysUsed(const CTransaction& tx)
+{
+    AssertLockHeld(cs_wallet);
+
+    bool fMarked = false;
+    std::vector<CTxDestination> vReceived;
+    BOOST_FOREACH(const CTxOut& txout, tx.vout) {
+        CTxDestination address;
+        if (!ExtractDestination(txout.scriptPubKey, address))
+            continue;
+        if (const CKeyID* keyID = boost::get<CKeyID>(&address)) {
+            const std::map<CKeyID, int64_t>::const_iterator it = mapMnemonicPool.find(*keyID);
+            if (it == mapMnemonicPool.end())
+                continue;
+            const int64_t nIndex = it->second;
+            CWalletDB walletdb(strWalletFile);
+            if (setKeyPool.count(nIndex)) {
+                MarkPoolKeysUsed(walletdb, setKeyPool, nIndex);
+                vReceived.push_back(address);
+                fMarked = true;
+            } else if (setKeyPoolInternal.count(nIndex)) {
+                MarkPoolKeysUsed(walletdb, setKeyPoolInternal, nIndex);
+                fMarked = true;
+            }
+        } else if (const CPQKeyID* pqKeyID = boost::get<CPQKeyID>(&address)) {
+            for (uint32_t i = mnemonicChain.nPQNext; i < vMnemonicPQKeys.size(); i++) {
+                if (vMnemonicPQKeys[i] != *pqKeyID)
+                    continue;
+                mnemonicChain.nPQNext = i + 1;
+                CWalletDB(strWalletFile).WriteMnemonicChain(mnemonicChain);
+                vReceived.push_back(address);
+                fMarked = true;
+                break;
+            }
+        }
+    }
+    if (!fMarked)
+        return;
+
+    // This wallet file did not hand out these addresses itself. Show them like
+    // the others, and make sure that the addresses after them are known as well.
+    BOOST_FOREACH(const CTxDestination& address, vReceived) {
+        if (!mapAddressBook.count(address))
+            SetAddressBook(address, "", "receive");
+    }
+    if (!IsLocked()) {
+        TopUpKeyPool();
+    } else if (!mnemonicChain.fRescan && MnemonicKeysLow()) {
+        mnemonicChain.fRescan = true;
+        CWalletDB(strWalletFile).WriteMnemonicChain(mnemonicChain);
+        LogPrintf("%s\n", MNEMONIC_KEYS_LOW_WARNING);
+        uiInterface.ThreadSafeMessageBox(_(MNEMONIC_KEYS_LOW_WARNING), "", CClientUIInterface::ICON_WARNING | CClientUIInterface::BTN_OK);
+    }
 }
 
 int64_t CWalletTx::GetTxTime() const
@@ -2753,7 +3052,7 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                         // Reserve a new key pair from key pool
                         CPubKey vchPubKey;
                         bool ret;
-                        ret = reservekey.GetReservedKey(vchPubKey);
+                        ret = reservekey.GetReservedKey(vchPubKey, true);
                         if (!ret)
                         {
                             strFailReason = _("Keypool ran out, please call keypoolrefill first");
@@ -3033,6 +3332,7 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
         {
             LOCK(cs_wallet);
             setKeyPool.clear();
+            setKeyPoolInternal.clear();
             // Note: can't top-up keypool here, because wallet is locked.
             // User will be prompted to unlock wallet the next operation
             // that requires a new key.
@@ -3073,6 +3373,7 @@ DBErrors CWallet::ZapSelectTx(vector<uint256>& vHashIn, vector<uint256>& vHashOu
         {
             LOCK(cs_wallet);
             setKeyPool.clear();
+            setKeyPoolInternal.clear();
             // Note: can't top-up keypool here, because wallet is locked.
             // User will be prompted to unlock wallet the next operation
             // that requires a new key.
@@ -3099,6 +3400,7 @@ DBErrors CWallet::ZapWalletTx(std::vector<CWalletTx>& vWtx)
         {
             LOCK(cs_wallet);
             setKeyPool.clear();
+            setKeyPoolInternal.clear();
             // Note: can't top-up keypool here, because wallet is locked.
             // User will be prompted to unlock wallet the next operation
             // that requires a new key.
@@ -3207,6 +3509,9 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
         if (IsLocked())
             return false;
 
+        if (HaveMnemonic())
+            return TopUpMnemonicKeys(kpSize);
+
         if (fFileBacked) {
             CWalletDB walletdb(strWalletFile);
 
@@ -3234,7 +3539,18 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
     return true;
 }
 
-void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool)
+void CWallet::LoadKeyPool(int64_t nIndex, const CKeyPool& keypool)
+{
+    AssertLockHeld(cs_wallet);
+    if (keypool.fInternal)
+        setKeyPoolInternal.insert(nIndex);
+    else
+        setKeyPool.insert(nIndex);
+    // The records of the words are loaded after those of the key pool.
+    mapMnemonicPool[keypool.vchPubKey.GetID()] = nIndex;
+}
+
+void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool, bool fInternal)
 {
     nIndex = -1;
     keypool.vchPubKey = CPubKey();
@@ -3244,7 +3560,8 @@ void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool)
         if (!IsLocked() && fFileBacked)
             TopUpKeyPool();
 
-        if (setKeyPool.empty())
+        std::set<int64_t>& setPool = fInternal && HaveMnemonic() ? setKeyPoolInternal : setKeyPool;
+        if (setPool.empty())
             return;
 
         if (!fFileBacked) {
@@ -3255,8 +3572,8 @@ void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool)
 
         CWalletDB walletdb(strWalletFile);
 
-        nIndex = *(setKeyPool.begin());
-        setKeyPool.erase(setKeyPool.begin());
+        nIndex = *(setPool.begin());
+        setPool.erase(setPool.begin());
         if (!walletdb.ReadPool(nIndex, keypool))
             throw runtime_error(std::string(__func__) + ": read failed");
         if (!HaveKey(keypool.vchPubKey.GetID()))
@@ -3272,31 +3589,40 @@ void CWallet::KeepKey(int64_t nIndex)
     if (fFileBacked)
     {
         CWalletDB walletdb(strWalletFile);
+        if (HaveMnemonic()) {
+            LOCK(cs_wallet);
+            CKeyPool keypool;
+            if (walletdb.ReadPool(nIndex, keypool))
+                mapMnemonicPool.erase(keypool.vchPubKey.GetID());
+        }
         walletdb.ErasePool(nIndex);
     }
     LogPrintf("keypool keep %d\n", nIndex);
 }
 
-void CWallet::ReturnKey(int64_t nIndex)
+void CWallet::ReturnKey(int64_t nIndex, bool fInternal)
 {
     // Return to key pool
     {
         LOCK(cs_wallet);
-        setKeyPool.insert(nIndex);
+        if (fInternal && HaveMnemonic())
+            setKeyPoolInternal.insert(nIndex);
+        else
+            setKeyPool.insert(nIndex);
     }
     LogPrintf("keypool return %d\n", nIndex);
 }
 
-bool CWallet::GetKeyFromPool(CPubKey& result)
+bool CWallet::GetKeyFromPool(CPubKey& result, bool fInternal)
 {
     int64_t nIndex = 0;
     CKeyPool keypool;
     {
         LOCK(cs_wallet);
-        ReserveKeyFromKeyPool(nIndex, keypool);
+        ReserveKeyFromKeyPool(nIndex, keypool, fInternal);
         if (nIndex == -1)
         {
-            if (IsLocked()) return false;
+            if (IsLocked() || HaveMnemonic()) return false;
             result = GenerateNewKey();
             return true;
         }
@@ -3526,12 +3852,13 @@ void CWallet::DisableTransaction(const CTransaction &tx)
     }
 }
 
-bool CReserveKey::GetReservedKey(CPubKey& pubkey)
+bool CReserveKey::GetReservedKey(CPubKey& pubkey, bool fInternalIn)
 {
     if (nIndex == -1)
     {
         CKeyPool keypool;
-        pwallet->ReserveKeyFromKeyPool(nIndex, keypool);
+        fInternal = fInternalIn;
+        pwallet->ReserveKeyFromKeyPool(nIndex, keypool, fInternal);
         if (nIndex != -1)
             vchPubKey = keypool.vchPubKey;
         else {
@@ -3554,7 +3881,7 @@ void CReserveKey::KeepKey()
 void CReserveKey::ReturnKey()
 {
     if (nIndex != -1)
-        pwallet->ReturnKey(nIndex);
+        pwallet->ReturnKey(nIndex, fInternal);
     nIndex = -1;
     vchPubKey = CPubKey();
 }
@@ -3566,7 +3893,9 @@ void CWallet::GetAllReserveKeys(set<CKeyID>& setAddress) const
     CWalletDB walletdb(strWalletFile);
 
     LOCK2(cs_main, cs_wallet);
-    BOOST_FOREACH(const int64_t& id, setKeyPool)
+    std::set<int64_t> setPool(setKeyPool);
+    setPool.insert(setKeyPoolInternal.begin(), setKeyPoolInternal.end());
+    BOOST_FOREACH(const int64_t& id, setPool)
     {
         CKeyPool keypool;
         if (!walletdb.ReadPool(id, keypool))
@@ -3825,7 +4154,9 @@ std::string CWallet::GetWalletHelpString(bool showDebug)
                                                             CURRENCY_UNIT, FormatMoney(DEFAULT_TRANSACTION_MINFEE)));
     strUsage += HelpMessageOpt("-paytxfee=<amt>", strprintf(_("Fee (in %s/kB) to add to transactions you send (default: %s)"),
                                                             CURRENCY_UNIT, FormatMoney(payTxFee.GetFeePerK())));
+    strUsage += HelpMessageOpt("-mnemonicwallet", _("Create the wallet with 12 words that can restore it. Only has effect during wallet creation/first start; show the words with the RPC command dumpmnemonic") + " " + strprintf(_("(default: %u)"), DEFAULT_MNEMONIC_WALLET));
     strUsage += HelpMessageOpt("-rescan", _("Rescan the block chain for missing wallet transactions on startup"));
+    strUsage += HelpMessageOpt("-restoremnemonic=<file>", _("Create the wallet from the words in this file and scan the block chain for its coins. Delete the file afterwards"));
     strUsage += HelpMessageOpt("-salvagewallet", _("Attempt to recover private keys from a corrupt wallet on startup"));
     if (showDebug)
         strUsage += HelpMessageOpt("-sendfreetransactions", strprintf(_("Send transactions as zero-fee transactions if possible (default: %u)"), DEFAULT_SEND_FREE_TRANSACTIONS));
@@ -3852,6 +4183,21 @@ std::string CWallet::GetWalletHelpString(bool showDebug)
     return strUsage;
 }
 
+static bool ReadMnemonicFile(const std::string& strPath, CKeyingMaterial& entropy, std::string& strError)
+{
+    std::ifstream file(strPath.c_str());
+    if (!file.is_open()) {
+        strError = strprintf(_("Cannot open the file with the words: %s"), strPath);
+        return false;
+    }
+    SecureString words;
+    words.reserve(256);
+    char c;
+    while (words.size() < 1024 && file.get(c))
+        words += c;
+    return mnemonic::WordsToEntropy(words, entropy, strError);
+}
+
 bool CWallet::InitLoadWallet()
 {
     std::string walletFile = GetArg("-wallet", DEFAULT_WALLET_DAT);
@@ -3873,6 +4219,17 @@ bool CWallet::InitLoadWallet()
     }
 
     uiInterface.InitMessage(_("Loading wallet..."));
+
+    // Words chosen in the GUI, given in a file, or new ones for -mnemonicwallet
+    CKeyingMaterial entropy;
+    entropy.swap(newWalletEntropy);
+    bool fRestored = fNewWalletRestored;
+    if (mapArgs.count("-restoremnemonic")) {
+        std::string strError;
+        if (!ReadMnemonicFile(GetArg("-restoremnemonic", ""), entropy, strError))
+            return InitError(strError);
+        fRestored = true;
+    }
 
     int64_t nStart = GetTimeMillis();
     bool fFirstRun = true;
@@ -3899,6 +4256,15 @@ bool CWallet::InitLoadWallet()
             return InitError(strprintf(_("Error loading %s"), walletFile));
     }
 
+    // -salvagewallet drops the version of the file
+    if (walletInstance->HaveMnemonic())
+        walletInstance->SetMinVersion(FEATURE_MNEMONIC);
+
+    if (!fFirstRun && !entropy.empty())
+        return InitError(strprintf(_("%s already exists. Words can only be used for a new wallet: move this file away or choose another name with -wallet."), walletFile));
+    if (!fFirstRun && GetBoolArg("-mnemonicwallet", DEFAULT_MNEMONIC_WALLET) && !walletInstance->HaveMnemonic())
+        return InitError(strprintf(_("Error loading %s: You can't add words to an already existing wallet"), walletFile));
+
     if (GetBoolArg("-upgradewallet", fFirstRun))
     {
         int nMaxVersion = GetArg("-upgradewallet", 0);
@@ -3919,6 +4285,14 @@ bool CWallet::InitLoadWallet()
 
     if (fFirstRun)
     {
+        if (entropy.empty() && GetBoolArg("-mnemonicwallet", DEFAULT_MNEMONIC_WALLET)) {
+            entropy.resize(mnemonic::NEW_ENTROPY_SIZE);
+            GetStrongRandBytes(entropy.data(), entropy.size());
+            fRestored = false;
+        }
+        if (!entropy.empty() && !walletInstance->HaveMnemonic() && !walletInstance->SetMnemonic(entropy, fRestored))
+            return InitError(strprintf(_("Error creating %s: The words could not be stored"), walletFile));
+
         // Create new keyUser and set as default key
         if (GetBoolArg("-usehd", DEFAULT_USE_HD_WALLET) && !walletInstance->IsHDEnabled()) {
             // generate a new master key
@@ -3933,7 +4307,9 @@ bool CWallet::InitLoadWallet()
                 return InitError(_("Cannot write default address") += "\n");
         }
 
-        walletInstance->SetBestChain(chainActive.GetLocator());
+        // Without a best block the whole block chain is scanned below.
+        if (!walletInstance->GetMnemonicChain().IsRestored())
+            walletInstance->SetBestChain(chainActive.GetLocator());
     }
     else if (mapArgs.count("-usehd")) {
         bool useHD = GetBoolArg("-usehd", DEFAULT_USE_HD_WALLET);
@@ -3948,7 +4324,14 @@ bool CWallet::InitLoadWallet()
     RegisterValidationInterface(walletInstance);
 
     CBlockIndex *pindexRescan = chainActive.Tip();
-    if (GetBoolArg("-rescan", false))
+    bool fMnemonicRescan = false;
+    if (walletInstance->mnemonicChain.fRescan) {
+        LOCK(walletInstance->cs_wallet);
+        fMnemonicRescan = !walletInstance->MnemonicKeysLow();
+        if (!fMnemonicRescan)
+            InitWarning(_(MNEMONIC_KEYS_LOW_WARNING));
+    }
+    if (GetBoolArg("-rescan", false) || fMnemonicRescan)
         pindexRescan = chainActive.Genesis();
     else
     {
@@ -3977,7 +4360,10 @@ bool CWallet::InitLoadWallet()
         uiInterface.InitMessage(_("Rescanning..."));
         LogPrintf("Rescanning last %i blocks (from block %i)...\n", chainActive.Height() - pindexRescan->nHeight, pindexRescan->nHeight);
         nStart = GetTimeMillis();
+        walletInstance->mnemonicChain.fRescan = false; // may be set again by the scan
         walletInstance->ScanForWalletTransactions(pindexRescan, true);
+        if (fMnemonicRescan)
+            CWalletDB(walletFile).WriteMnemonicChain(walletInstance->mnemonicChain);
         LogPrintf(" rescan      %15dms\n", GetTimeMillis() - nStart);
         walletInstance->SetBestChain(chainActive.GetLocator());
         nWalletDBUpdated++;
@@ -4112,12 +4498,14 @@ bool CWallet::BackupWallet(const std::string& strDest)
 CKeyPool::CKeyPool()
 {
     nTime = GetTime();
+    fInternal = false;
 }
 
-CKeyPool::CKeyPool(const CPubKey& vchPubKeyIn)
+CKeyPool::CKeyPool(const CPubKey& vchPubKeyIn, bool fInternalIn)
 {
     nTime = GetTime();
     vchPubKey = vchPubKeyIn;
+    fInternal = fInternalIn;
 }
 
 CWalletKey::CWalletKey(int64_t nExpires)
@@ -4195,6 +4583,11 @@ bool CMerkleTx::AcceptToMemoryPool(bool fLimitFree, CAmount nAbsurdFee, CValidat
 CStealthAddress CWallet::GenerateNewStealthAddress(const std::string& label)
 {
     AssertLockHeld(cs_wallet);
+
+    // Stealth keys are random. The promise that the words restore the wallet
+    // would not hold for coins sent to them.
+    if (HaveMnemonic())
+        throw std::runtime_error(_("Stealth addresses are not available in a wallet with words: the words could not restore them."));
 
     CKey scanKey, spendKey;
     if (!GenerateStealthKeyPair(scanKey, spendKey))
@@ -4340,7 +4733,7 @@ bool CWallet::CreateStealthPayment(const CStealthAddress& stealthAddr, CAmount n
     CAmount nChange = nValueIn - nAmount - COINJOIN_DEFAULT_FEE;
     if (nChange > MIN_CHANGE) {
         CPubKey changeKey;
-        reservekey.GetReservedKey(changeKey);
+        reservekey.GetReservedKey(changeKey, true);
         CScript changeScript = GetScriptForDestination(changeKey.GetID());
         tx.vout.push_back(CTxOut(nChange, changeScript));
         reservekey.KeepKey();

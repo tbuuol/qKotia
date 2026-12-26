@@ -177,6 +177,7 @@ public:
         base58Prefixes[EXT_SECRET_KEY] = boost::assign::list_of(0x04)(0x88)(0xAD)(0xE4).convert_to_container<std::vector<unsigned char> >();
         base58Prefixes[PQ_ADDRESS] = std::vector<unsigned char>(1, 58);
         cashaddrPrefix = "kotia";
+        nBIP44CoinType = 10; // as in Electrum-Kotia
 
         vFixedSeeds = std::vector<SeedSpec6>(pnSeed6_main, pnSeed6_main + ARRAYLEN(pnSeed6_main));
 
@@ -291,6 +292,7 @@ public:
         base58Prefixes[EXT_SECRET_KEY] = boost::assign::list_of(0x04)(0x35)(0x83)(0x94).convert_to_container<std::vector<unsigned char> >();
         base58Prefixes[PQ_ADDRESS] = std::vector<unsigned char>(1, 58);
         cashaddrPrefix = "kottest";
+        nBIP44CoinType = 1;
 
         vFixedSeeds = std::vector<SeedSpec6>(pnSeed6_test, pnSeed6_test + ARRAYLEN(pnSeed6_test));
 
@@ -404,6 +406,7 @@ public:
         base58Prefixes[EXT_SECRET_KEY] = boost::assign::list_of(0x04)(0x88)(0xAD)(0xE4).convert_to_container<std::vector<unsigned char> >();
         base58Prefixes[PQ_ADDRESS] = std::vector<unsigned char>(1, 58);
         cashaddrPrefix = "kotreg";
+        nBIP44CoinType = 1;
 
         fMiningRequiresPeers = false;
         fDefaultConsistencyChecks = true;

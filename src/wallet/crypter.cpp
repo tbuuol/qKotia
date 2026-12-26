@@ -10,6 +10,7 @@
 #include "script/script.h"
 #include "script/standard.h"
 #include "util.h"
+#include "wallet/mnemonic.h"
 
 #include <string>
 #include <vector>
@@ -144,12 +145,23 @@ static bool DecryptKey(const CKeyingMaterial& vMasterKey, const std::vector<unsi
     return key.VerifyPubKey(vchPubKey);
 }
 
+static uint256 MnemonicIV(const CKeyID& id)
+{
+    return Hash(id.begin(), id.end());
+}
+
+static bool CheckMnemonic(const CKeyID& id, const CKeyingMaterial& entropy)
+{
+    CExtKey masterKey;
+    return mnemonic::GetMasterKey(entropy, masterKey) && masterKey.key.GetPubKey().GetID() == id;
+}
+
 bool CCryptoKeyStore::SetCrypted()
 {
     LOCK(cs_KeyStore);
     if (fUseCrypto)
         return true;
-    if (!mapKeys.empty() || !mapPQKeys.empty())
+    if (!mapKeys.empty() || !mapPQKeys.empty() || !vchMnemonic.empty())
         return false;
     fUseCrypto = true;
     return true;
@@ -213,6 +225,14 @@ bool CCryptoKeyStore::Unlock(const CKeyingMaterial& vMasterKeyIn)
                 if (fDecryptionThoroughlyChecked)
                     break;
             }
+        }
+        if (!keyFail && !vchCryptedMnemonic.empty() && !fDecryptionThoroughlyChecked) {
+            CKeyingMaterial entropy;
+            if (DecryptSecret(vMasterKeyIn, vchCryptedMnemonic, MnemonicIV(mnemonicID), entropy) &&
+                CheckMnemonic(mnemonicID, entropy))
+                keyPass = true;
+            else
+                keyFail = true;
         }
         if (keyPass && keyFail)
         {
@@ -428,6 +448,54 @@ bool CCryptoKeyStore::EncryptKeys(CKeyingMaterial& vMasterKeyIn)
                 return false;
         }
         mapPQKeys.clear();
+
+        if (!vchMnemonic.empty()) {
+            std::vector<unsigned char> vchCryptedEntropy;
+            if (!EncryptSecret(vMasterKeyIn, vchMnemonic, MnemonicIV(mnemonicID), vchCryptedEntropy))
+                return false;
+            if (!AddCryptedMnemonic(mnemonicID, vchCryptedEntropy))
+                return false;
+            vchMnemonic.clear();
+        }
     }
     return true;
+}
+
+bool CCryptoKeyStore::AddMnemonic(const CKeyID& id, const CKeyingMaterial& entropy)
+{
+    if (!CheckMnemonic(id, entropy))
+        return false;
+    LOCK(cs_KeyStore);
+    if (IsCrypted())
+        return false;
+    mnemonicID = id;
+    vchMnemonic = entropy;
+    return true;
+}
+
+bool CCryptoKeyStore::AddCryptedMnemonic(const CKeyID& id, const std::vector<unsigned char>& vchCryptedEntropy)
+{
+    LOCK(cs_KeyStore);
+    if (!SetCrypted())
+        return false;
+    mnemonicID = id;
+    vchCryptedMnemonic = vchCryptedEntropy;
+    return true;
+}
+
+bool CCryptoKeyStore::HaveMnemonic() const
+{
+    LOCK(cs_KeyStore);
+    return !vchMnemonic.empty() || !vchCryptedMnemonic.empty();
+}
+
+bool CCryptoKeyStore::GetMnemonicEntropy(CKeyingMaterial& entropyOut) const
+{
+    LOCK(cs_KeyStore);
+    if (!vchMnemonic.empty()) {
+        entropyOut = vchMnemonic;
+        return true;
+    }
+    return !vchCryptedMnemonic.empty() && !vMasterKey.empty() &&
+           DecryptSecret(vMasterKey, vchCryptedMnemonic, MnemonicIV(mnemonicID), entropyOut);
 }

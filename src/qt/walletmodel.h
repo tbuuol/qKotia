@@ -214,6 +214,8 @@ public:
     bool saveReceiveRequest(const std::string &sAddress, const int64_t nId, const std::string &sRequest);
 
     bool hdEnabled() const;
+    //! whether words can restore this wallet
+    bool hasMnemonic() const;
 
     bool transactionCanBeAbandoned(uint256 hash) const;
     bool abandonTransaction(uint256 hash) const;

@@ -355,7 +355,9 @@ void OverviewPage::updateQuantumStatus(bool enabled)
 {
     ui->quantumStatus->setText(enabled ? tr("Quantum Q active") : tr("Quantum Q inactive"));
     ui->quantumStatus->setToolTip(enabled
-        ? tr("Use Receive to create a Q address. Back up the full wallet after creating a new Q address.")
+        ? (walletModel && walletModel->hasMnemonic()
+            ? tr("Use Receive to create a Q address. Your words restore it.")
+            : tr("Use Receive to create a Q address. Back up the full wallet after creating a new Q address."))
         : tr("Q payments become available once the post-quantum rule is active on this chain."));
     ui->quantumStatus->setProperty("quantumActive", enabled);
     ui->quantumStatus->style()->unpolish(ui->quantumStatus);

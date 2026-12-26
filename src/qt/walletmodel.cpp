@@ -782,6 +782,11 @@ bool WalletModel::abandonTransaction(uint256 hash) const
     return wallet->AbandonTransaction(hash);
 }
 
+bool WalletModel::hasMnemonic() const
+{
+    return wallet->HaveMnemonic();
+}
+
 bool WalletModel::hdEnabled() const
 {
     return wallet->IsHDEnabled();

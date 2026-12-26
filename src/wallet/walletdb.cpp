@@ -642,7 +642,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             ssKey >> nIndex;
             CKeyPool keypool;
             ssValue >> keypool;
-            pwallet->setKeyPool.insert(nIndex);
+            pwallet->LoadKeyPool(nIndex, keypool);
 
             // If no metadata exists yet, create a default with the pool key's
             // creation time. Note that this may be overwritten by actually
@@ -695,6 +695,45 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 return false;
             }
         }
+        else if (strType == "mnemonic")
+        {
+            CKeyID id;
+            ssKey >> id;
+            CKeyingMaterial entropy;
+            ssValue >> entropy;
+            if (!pwallet->AddMnemonic(id, entropy))
+            {
+                strErr = "Error reading wallet database: words corrupt";
+                return false;
+            }
+        }
+        else if (strType == "cmnemonic")
+        {
+            CKeyID id;
+            ssKey >> id;
+            std::vector<unsigned char> vchCryptedEntropy;
+            ssValue >> vchCryptedEntropy;
+            if (!pwallet->LoadCryptedMnemonic(id, vchCryptedEntropy))
+            {
+                strErr = "Error reading wallet database: LoadCryptedMnemonic failed";
+                return false;
+            }
+            wss.fIsEncrypted = true;
+        }
+        else if (strType == "mnemonicchain")
+        {
+            CMnemonicChain chain;
+            ssValue >> chain;
+            pwallet->LoadMnemonicChain(chain);
+        }
+        else if (strType == "mnemonicpq")
+        {
+            uint32_t nIndex;
+            ssKey >> nIndex;
+            CPQKeyID id;
+            ssValue >> id;
+            pwallet->LoadMnemonicPQKey(nIndex, id);
+        }
         else if (strType == "stealthkey")
         {
             CKeyID scanKeyID;
@@ -746,7 +785,8 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 static bool IsKeyType(string strType)
 {
     return (strType== "key" || strType == "wkey" ||
-            strType == "mkey" || strType == "ckey");
+            strType == "mkey" || strType == "ckey" ||
+            strType == "mnemonic" || strType == "cmnemonic" || strType == "mnemonicchain");
 }
 
 DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
@@ -833,6 +873,9 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     // nTimeFirstKey is only reliable if all keys have metadata
     if ((wss.nKeys + wss.nCKeys) != wss.nKeyMeta)
         pwallet->nTimeFirstKey = 1; // 0 would be considered 'no value'
+
+    if (pwallet->HaveMnemonic() && !pwallet->FinishLoadMnemonic(wss.nKeys + wss.nCKeys - wss.nKeyMeta))
+        return DB_CORRUPT;
 
     BOOST_FOREACH(uint256 hash, wss.vWalletUpgrade)
         WriteTx(pwallet->mapWallet[hash]);
@@ -1157,6 +1200,32 @@ bool CWalletDB::WriteHDChain(const CHDChain& chain)
 {
     nWalletDBUpdated++;
     return Write(std::string("hdchain"), chain);
+}
+
+bool CWalletDB::WriteMnemonic(const CKeyID& id, const CKeyingMaterial& entropy)
+{
+    nWalletDBUpdated++;
+    return Write(std::make_pair(std::string("mnemonic"), id), entropy, false);
+}
+
+bool CWalletDB::WriteCryptedMnemonic(const CKeyID& id, const std::vector<unsigned char>& vchCryptedEntropy)
+{
+    nWalletDBUpdated++;
+    if (!Write(std::make_pair(std::string("cmnemonic"), id), vchCryptedEntropy, false))
+        return false;
+    return Erase(std::make_pair(std::string("mnemonic"), id));
+}
+
+bool CWalletDB::WriteMnemonicChain(const CMnemonicChain& chain)
+{
+    nWalletDBUpdated++;
+    return Write(std::string("mnemonicchain"), chain);
+}
+
+bool CWalletDB::WriteMnemonicPQKey(uint32_t nIndex, const CPQKeyID& id)
+{
+    nWalletDBUpdated++;
+    return Write(std::make_pair(std::string("mnemonicpq"), nIndex), id);
 }
 
 bool CWalletDB::WriteStealthKey(const CKeyID& scanKeyID, const CKeyID& spendKeyID,

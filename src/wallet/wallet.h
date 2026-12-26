@@ -69,6 +69,16 @@ static const bool DEFAULT_WALLETBROADCAST = true;
 //! if set, all keys will be derived by using BIP32
 static const bool DEFAULT_USE_HD_WALLET = true;
 
+//! -mnemonicwallet default
+static const bool DEFAULT_MNEMONIC_WALLET = false;
+//! Wallets with words keep unused keys ready, so that payments to addresses
+//! which this wallet file has not handed out itself are recognized.
+static const unsigned int MNEMONIC_RESTORE_LOOKAHEAD = 1000;
+static const unsigned int MNEMONIC_PQ_LOOKAHEAD = 20;
+static const unsigned int MNEMONIC_PQ_RESTORE_LOOKAHEAD = 100;
+//! With fewer keys ready a scan may have missed payments (BIP44 gap limit)
+static const unsigned int MNEMONIC_GAP_LIMIT = 20;
+
 extern const char * DEFAULT_WALLET_DAT;
 
 class CBlockIndex;
@@ -88,6 +98,7 @@ enum WalletFeature
     FEATURE_COMPRPUBKEY = 60000, // compressed public keys
 
     FEATURE_HD = 130000, // Hierarchical key derivation after BIP32 (HD Wallet)
+    FEATURE_MNEMONIC = 2002800, // Keys are derived from words after BIP39/BIP44
     FEATURE_LATEST = FEATURE_COMPRPUBKEY // HD is optional, use FEATURE_COMPRPUBKEY as latest version
 };
 
@@ -97,9 +108,10 @@ class CKeyPool
 public:
     int64_t nTime;
     CPubKey vchPubKey;
+    bool fInternal; //!< key for change; only wallets with words have such keys
 
     CKeyPool();
-    CKeyPool(const CPubKey& vchPubKeyIn);
+    CKeyPool(const CPubKey& vchPubKeyIn, bool fInternalIn = false);
 
     ADD_SERIALIZE_METHODS;
 
@@ -109,6 +121,16 @@ public:
             READWRITE(nVersion);
         READWRITE(nTime);
         READWRITE(vchPubKey);
+        if (ser_action.ForRead()) {
+            // Entries of other wallets end here.
+            try {
+                READWRITE(fInternal);
+            } catch (const std::ios_base::failure&) {
+                fInternal = false;
+            }
+        } else if (fInternal) {
+            READWRITE(fInternal);
+        }
     }
 };
 
@@ -608,6 +630,24 @@ private:
     /* the HD chain data model (external chain counters) */
     CHDChain hdChain;
 
+    /* Wallets with words */
+    CMnemonicChain mnemonicChain;
+    //! Q keys derived so far, by index. Those from nPQNext on are not handed out yet.
+    std::vector<CPQKeyID> vMnemonicPQKeys;
+    //! Position in the key pool of every key that is still in it
+    std::map<CKeyID, int64_t> mapMnemonicPool;
+
+    bool AddKeyPubKeyWithDB(CWalletDB& walletdb, const CKey& secret, const CPubKey& pubkey);
+    bool AddPQKeyWithDB(CWalletDB& walletdb, const CPQKey& key, const std::vector<unsigned char>& pubkey);
+    //! Derives keys until enough of them are ready. The wallet has to be unlocked.
+    bool TopUpMnemonicKeys(unsigned int kpSize);
+    //! True if so few keys are ready that a payment to a later one could be missed.
+    bool MnemonicKeysLow() const;
+    //! Removes the entries of one chain up to nIndex from the key pool.
+    void MarkPoolKeysUsed(CWalletDB& walletdb, std::set<int64_t>& setPool, int64_t nIndex);
+    //! Notes which keys a transaction pays to, so that the following ones are derived.
+    void MarkMnemonicKeysUsed(const CTransaction& tx);
+
 public:
     /*
      * Main wallet lock.
@@ -643,6 +683,7 @@ public:
     std::string strWalletFile;
 
     std::set<int64_t> setKeyPool;
+    std::set<int64_t> setKeyPoolInternal; //!< keys for change, only in wallets with words
     std::map<CKeyID, CKeyMetadata> mapKeyMetadata;
 
     typedef std::map<unsigned int, CMasterKey> MasterKeyMap;
@@ -852,10 +893,12 @@ public:
 
     bool NewKeyPool();
     bool TopUpKeyPool(unsigned int kpSize = 0);
-    void ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool);
+    void LoadKeyPool(int64_t nIndex, const CKeyPool& keypool);
+    void ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool, bool fInternal = false);
     void KeepKey(int64_t nIndex);
-    void ReturnKey(int64_t nIndex);
-    bool GetKeyFromPool(CPubKey &key);
+    void ReturnKey(int64_t nIndex, bool fInternal = false);
+    //! fInternal asks for a key for change. Without words both kinds are the same.
+    bool GetKeyFromPool(CPubKey &key, bool fInternal = false);
     int64_t GetOldestKeyPoolTime();
     void GetAllReserveKeys(std::set<CKeyID>& setAddress) const;
 
@@ -1103,6 +1146,27 @@ public:
     /* Set the current HD master key (will reset the chain child index counters) */
     bool SetHDMasterKey(const CPubKey& key);
 
+    /* ============================================ */
+    /* Wallets with words (see wallet/mnemonic.h)   */
+    /* ============================================ */
+
+    /** Words for the wallet file that InitLoadWallet() creates if there is none yet. */
+    static void SetNewWalletMnemonic(const CKeyingMaterial& entropy, bool fRestored);
+
+    /** Derive all keys of this new, empty wallet from the words of the entropy. */
+    bool SetMnemonic(const CKeyingMaterial& entropy, bool fRestored);
+    const CMnemonicChain& GetMnemonicChain() const { return mnemonicChain; }
+
+    /** True if a Q address was handed out or used; prepared keys do not count. */
+    bool HavePQAddress() const;
+
+    virtual bool AddCryptedMnemonic(const CKeyID& id, const std::vector<unsigned char>& vchCryptedEntropy);
+    bool LoadCryptedMnemonic(const CKeyID& id, const std::vector<unsigned char>& vchCryptedEntropy) { return CCryptoKeyStore::AddCryptedMnemonic(id, vchCryptedEntropy); }
+    void LoadMnemonicChain(const CMnemonicChain& chain) { mnemonicChain = chain; }
+    void LoadMnemonicPQKey(uint32_t nIndex, const CPQKeyID& id);
+    //! nWithoutMetadata: number of keys whose age is unknown to the database
+    bool FinishLoadMnemonic(unsigned int nWithoutMetadata);
+
     static const bool DEFAULT_STAKE_CACHE = false;
 };
 
@@ -1113,10 +1177,12 @@ protected:
     CWallet* pwallet;
     int64_t nIndex;
     CPubKey vchPubKey;
+    bool fInternal;
 public:
     CReserveKey(CWallet* pwalletIn)
     {
         nIndex = -1;
+        fInternal = false;
         pwallet = pwalletIn;
     }
 
@@ -1126,7 +1192,7 @@ public:
     }
 
     void ReturnKey();
-    bool GetReservedKey(CPubKey &pubkey);
+    bool GetReservedKey(CPubKey &pubkey, bool fInternalIn = false);
     void KeepKey();
     void KeepScript() { KeepKey(); }
 };

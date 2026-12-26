@@ -16,7 +16,7 @@ static const int STATUSBAR_ICONSIZE = 16;
 
 static const bool DEFAULT_SPLASHSCREEN = true;
 
-static const char KOTIA_QT_DISPLAY_VERSION[] = "2.027";
+static const char KOTIA_QT_DISPLAY_VERSION[] = "2.028";
 
 /* Invalid field background style */
 #define STYLE_INVALID "background:#FF8080"

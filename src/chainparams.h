@@ -75,6 +75,8 @@ public:
     const std::vector<CDNSSeedData>& DNSSeeds() const { return vSeeds; }
     const std::vector<uint8_t> &Base58Prefix(Base58Type type) const { return base58Prefixes[type]; }
     const std::string &CashAddrPrefix() const { return cashaddrPrefix; }
+    /** BIP44 coin type of wallets restored from words */
+    unsigned int BIP44CoinType() const { return nBIP44CoinType; }
     const std::vector<SeedSpec6>& FixedSeeds() const { return vFixedSeeds; }
     const CCheckpointData& Checkpoints() const { return checkpointData; }
     int LastPOWBlock() const { return consensus.nLastPOWBlock; }
@@ -88,6 +90,7 @@ protected:
     std::vector<CDNSSeedData> vSeeds;
     std::vector<uint8_t> base58Prefixes[MAX_BASE58_TYPES];
     std::string cashaddrPrefix;
+    unsigned int nBIP44CoinType;
     std::string strNetworkID;
     CBlock genesis;
     std::vector<SeedSpec6> vFixedSeeds;

@@ -653,7 +653,7 @@ bool CCoinJoin::CreateCoinJoinTransaction(CWallet* wallet, CAmount denomination,
     // Add normal change only when large enough to be worth a output.
     if (change > MIN_CHANGE) {
         CPubKey changeKey;
-        if (!wallet->GetKeyFromPool(changeKey)) {
+        if (!wallet->GetKeyFromPool(changeKey, true)) {
             LogPrintf("CoinJoin: Failed to get change key\n");
             return false;
         }

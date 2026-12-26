@@ -24,6 +24,7 @@
 #ifdef ENABLE_WALLET
 #include "paymentserver.h"
 #include "walletmodel.h"
+#include "walletsetupdialog.h"
 #endif
 
 #include "init.h"
@@ -663,6 +664,8 @@ void BitcoinApplication::initializeResult(int retval)
         connect(paymentServer, SIGNAL(message(QString,QString,unsigned int)),
                          window, SLOT(message(QString,QString,unsigned int)));
         QTimer::singleShot(100, paymentServer, SLOT(uiReady()));
+        if (walletModel && WalletSetupDialog::takeOfferEncryption())
+            QTimer::singleShot(0, window, SLOT(offerWalletEncryption()));
 #endif
     } else {
         quit(); // Exit main loop
@@ -835,6 +838,12 @@ int main(int argc, char *argv[])
     app.parameterSetup();
     // Load GUI settings from QSettings
     app.createOptionsModel(mapArgs.count("-resetguisettings") != 0);
+
+#ifdef ENABLE_WALLET
+    // Before the first start, ask how the new wallet is to be backed up
+    if (!WalletSetupDialog::setupWallet())
+        return EXIT_SUCCESS;
+#endif
 
     // Subscribe to global signals from core
     uiInterface.InitMessage.connect(InitMessage);

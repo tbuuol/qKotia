@@ -13,6 +13,7 @@
 #include "sync.h"
 #include "util.h"
 #include "utiltime.h"
+#include "wallet/mnemonic.h"
 #include "wallet.h"
 #include "merkleblock.h"
 #include "core_io.h"
@@ -588,6 +589,40 @@ UniValue dumpprivkey(const UniValue& params, bool fHelp)
 }
 
 
+UniValue dumpmnemonic(const UniValue& params, bool fHelp)
+{
+    if (!EnsureWalletIsAvailable(fHelp))
+        return NullUniValue;
+
+    if (fHelp || params.size() != 0)
+        throw runtime_error(
+            "dumpmnemonic\n"
+            "\nShows the words that restore this wallet (see -mnemonicwallet and -restoremnemonic).\n"
+            "Anyone who has the words can take all coins of this wallet.\n"
+            "The words do not restore labels, imported keys and multisig addresses.\n"
+            "\nResult:\n"
+            "\"words\"                (string) The words, separated by spaces\n"
+            "\nExamples:\n"
+            + HelpExampleCli("dumpmnemonic", "")
+            + HelpExampleRpc("dumpmnemonic", "")
+        );
+
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+
+    if (!pwalletMain->HaveMnemonic())
+        throw JSONRPCError(RPC_WALLET_ERROR, "This wallet was created without words; use backupwallet for a backup");
+
+    EnsureWalletIsUnlocked();
+    if (fWalletUnlockStakingOnly)
+        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Wallet is unlocked for staking only.");
+
+    CKeyingMaterial entropy;
+    SecureString words;
+    if (!pwalletMain->GetMnemonicEntropy(entropy) || !mnemonic::EntropyToWords(entropy, words))
+        throw JSONRPCError(RPC_WALLET_ERROR, "The words could not be read");
+    return std::string(words.begin(), words.end());
+}
+
 UniValue dumpwallet(const UniValue& params, bool fHelp)
 {
     if (!EnsureWalletIsAvailable(fHelp))
@@ -611,9 +646,7 @@ UniValue dumpwallet(const UniValue& params, bool fHelp)
 
     // A traditional dump cannot represent Q keys. Do not silently create a
     // partial backup that would leave the user unable to recover Q funds.
-    std::set<CPQKeyID> pqKeys;
-    pwalletMain->GetPQKeys(pqKeys);
-    if (!pqKeys.empty())
+    if (pwalletMain->HavePQAddress())
         throw JSONRPCError(RPC_WALLET_ERROR, "dumpwallet does not include Q keys; use backupwallet for a complete backup");
 
     ofstream file;

@@ -166,6 +166,10 @@ Q_SIGNALS:
     void receivedURI(const QString &uri);
 
 public Q_SLOTS:
+#ifdef ENABLE_WALLET
+    /** Offer a passphrase for a wallet that was just set up with words */
+    void offerWalletEncryption();
+#endif
     /** Set number of connections shown in the UI */
     void setNumConnections(int count);
     /** Set number of blocks and last block date shown in the UI */

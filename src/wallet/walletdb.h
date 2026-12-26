@@ -12,6 +12,7 @@
 #include "key.h"
 #include "primitives/transaction.h"
 #include "script/standard.h" // for CTxDestination
+#include "wallet/crypter.h"
 #include "wallet/db.h"
 #include "key.h"
 #include "stealth.h"
@@ -73,6 +74,52 @@ public:
         nExternalChainCounter = 0;
         masterKeyID.SetNull();
     }
+};
+
+/** State of a wallet whose keys are derived from words (see wallet/mnemonic.h) */
+class CMnemonicChain
+{
+public:
+    static const int CURRENT_VERSION = 1;
+    //! Creation time of a restored wallet: the whole block chain has to be scanned
+    static const int64_t TIME_RESTORED = 1;
+
+    int nVersion;
+    CKeyID masterKeyID;        //!< hash160 of the root public key
+    int64_t nCreateTime;
+    uint32_t nExternalCounter; //!< next key of the receiving chain to derive
+    uint32_t nInternalCounter; //!< next key of the change chain to derive
+    uint32_t nPQNext;          //!< first Q key that has not been handed out
+    bool fRescan;              //!< the prepared keys ran out during a scan while the wallet was locked
+
+    CMnemonicChain() { SetNull(); }
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
+    {
+        READWRITE(this->nVersion);
+        nVersion = this->nVersion;
+        READWRITE(masterKeyID);
+        READWRITE(nCreateTime);
+        READWRITE(nExternalCounter);
+        READWRITE(nInternalCounter);
+        READWRITE(nPQNext);
+        READWRITE(fRescan);
+    }
+
+    void SetNull()
+    {
+        nVersion = CURRENT_VERSION;
+        masterKeyID.SetNull();
+        nCreateTime = 0;
+        nExternalCounter = 0;
+        nInternalCounter = 0;
+        nPQNext = 0;
+        fRescan = false;
+    }
+
+    bool IsRestored() const { return nCreateTime == TIME_RESTORED; }
 };
 
 class CKeyMetadata
@@ -185,6 +232,12 @@ public:
 
     //! write the hdchain model (external chain child index counter)
     bool WriteHDChain(const CHDChain& chain);
+
+    //! Wallets with words: the words, the counters and the position of each Q key
+    bool WriteMnemonic(const CKeyID& id, const CKeyingMaterial& entropy);
+    bool WriteCryptedMnemonic(const CKeyID& id, const std::vector<unsigned char>& vchCryptedEntropy);
+    bool WriteMnemonicChain(const CMnemonicChain& chain);
+    bool WriteMnemonicPQKey(uint32_t nIndex, const CPQKeyID& id);
 
     //! Stealth address methods
     bool WriteStealthKey(const CKeyID& scanKeyID, const CKeyID& spendKeyID,

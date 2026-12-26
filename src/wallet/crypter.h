@@ -127,6 +127,13 @@ private:
 
     CKeyingMaterial vMasterKey;
 
+    //! Entropy of the words all keys are derived from (see wallet/mnemonic.h).
+    //! At most one of the two is set.
+    CKeyingMaterial vchMnemonic;
+    std::vector<unsigned char> vchCryptedMnemonic;
+    //! Hash160 of the root public key that belongs to the words
+    CKeyID mnemonicID;
+
     //! if fUseCrypto is true, mapKeys must be empty
     //! if fUseCrypto is false, vMasterKey must be empty
     bool fUseCrypto;
@@ -175,6 +182,13 @@ public:
     bool GetPQKey(const CPQKeyID& address, CPQKey& keyOut) const;
     bool GetPQPubKey(const CPQKeyID& address, std::vector<unsigned char>& pubkeyOut) const;
     void GetPQKeys(std::set<CPQKeyID>& setAddress) const;
+
+    //! Returns false if the entropy does not belong to the id.
+    bool AddMnemonic(const CKeyID& id, const CKeyingMaterial& entropy);
+    virtual bool AddCryptedMnemonic(const CKeyID& id, const std::vector<unsigned char>& vchCryptedEntropy);
+    bool HaveMnemonic() const;
+    bool GetMnemonicEntropy(CKeyingMaterial& entropyOut) const;
+
     bool HaveKey(const CKeyID &address) const
     {
         {

@@ -1,10 +1,10 @@
-# Kotia Cash (KOT) — v2.0.27 (Qt6)
+# Kotia Cash (KOT) — v2.0.28 (Qt6)
 
 **Kotia Cash** is a hybrid **PoW (scrypt) + PoS** blockchain with an
 integrated Qt wallet and **client-side CoinJoin mixing** for transaction
 privacy.
 
-This 2.0.27 source tree is a Qt6-optimized wallet refresh based on the
+This 2.0.28 source tree is a Qt6-optimized wallet refresh based on the
 powpos2027 codebase. It retains the existing PoS and PoW Scrypt rules and
 enables the ML-DSA-44 Q-address rule immediately on every network. Older
 nodes do not enforce this rule and cannot validate Q transactions safely.
@@ -90,6 +90,33 @@ per-denomination progress, live status, stop button). **RPC**:
 - Integrated **staking** (checkbox + weight/expected time in the GUI)
 - BIP32 (HD), multisig, coin control, message sign/verify
 - DNS seeds + checkpoints for fast synchronization
+
+### 2.0.28: wallets with 12 words
+
+New wallets can be created with 12 words that restore them on any computer.
+The wallet file alone (classic) is still possible. qKotia asks before the first
+start; existing wallets do not change.
+
+| | 12 words | Wallet file (classic) |
+|---|---|---|
+| Lost computer | the words are enough | a current backup of `wallet.dat` is needed |
+| After encrypting | the words stay valid | make a new backup |
+| After creating a Q address | the words are enough | make a new backup |
+| Not restored | labels, imported keys, multisig addresses | nothing, if the backup is current |
+| Older versions of qKotia | cannot open the wallet | can open the wallet |
+
+- `kotiad`: `-mnemonicwallet` creates a wallet with words and the RPC command
+  `dumpmnemonic` shows them. `-restoremnemonic=<file>` restores a wallet from
+  the words in a file; delete the file afterwards.
+- Classic keys: BIP39 (English, no passphrase) and BIP44, `m/44'/10'/0'/0/i`
+  for receiving and `m/44'/10'/0'/1/i` for change. These are the addresses
+  Electrum-Kotia shows for the same words.
+- Q keys: the ML-DSA-44 seed of Q key `i` is the BIP85 entropy (application
+  HEX, 32 bytes) of `m/83696968'/128169'/32'/i'`.
+- A restored wallet looks for payments up to 1000 unused classic addresses and
+  100 unused Q addresses ahead.
+- Stealth addresses are not available in these wallets, because the words could
+  not restore them.
 
 ### 2.0.27 wallet improvements
 
